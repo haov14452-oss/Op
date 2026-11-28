@@ -1,0 +1,459 @@
+
+--==================================================
+-- MINECRAFT 3D SURVIVAL - SERVER
+-- Roblox Studio PC
+--==================================================
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local DataStoreService = game:GetService("DataStoreService")
+local Lighting = game:GetService("Lighting")
+
+local Store = DataStoreService:GetDataStore("MinecraftSurvival_V1")
+
+local BLOCK = 4
+local RADIUS = 10
+local MAX_DISTANCE = 30
+
+-- REMOTE EVENT
+local Remote = ReplicatedStorage:FindFirstChild("MinecraftRemote")
+
+if not Remote then
+    Remote = Instance.new("RemoteEvent")
+    Remote.Name = "MinecraftRemote"
+    Remote.Parent = ReplicatedStorage
+end
+
+-- WORLD
+local oldWorld = workspace:FindFirstChild("MinecraftWorld")
+if oldWorld then
+    oldWorld:Destroy()
+end
+
+local World = Instance.new("Folder")
+World.Name = "MinecraftWorld"
+World.Parent = workspace
+
+local Blocks = Instance.new("Folder")
+Blocks.Name = "Blocks"
+Blocks.Parent = World
+
+-- BLOCK TYPES
+local BlockData = {
+    Grass = {
+        Color = Color3.fromRGB(80, 170, 65),
+        Material = Enum.Material.Grass
+    },
+
+    Dirt = {
+        Color = Color3.fromRGB(120, 75, 45),
+        Material = Enum.Material.Ground
+    },
+
+    Stone = {
+        Color = Color3.fromRGB(115, 115, 115),
+        Material = Enum.Material.Slate
+    },
+
+    Wood = {
+        Color = Color3.fromRGB(130, 85, 45),
+        Material = Enum.Material.Wood
+    },
+
+    Leaves = {
+        Color = Color3.fromRGB(40, 135, 45),
+        Material = Enum.Material.Grass
+    }
+}
+
+local inventories = {}
+local hunger = {}
+local selected = {}
+local cooldowns = {}
+
+local function createBlock(name, position)
+    local data = BlockData[name]
+    if not data then return end
+
+    local part = Instance.new("Part")
+    part.Name = name
+    part.Size = Vector3.new(BLOCK, BLOCK, BLOCK)
+    part.Position = position
+    part.Anchored = true
+    part.Material = data.Material
+    part.Color = data.Color
+    part.TopSurface = Enum.SurfaceType.Smooth
+    part.BottomSurface = Enum.SurfaceType.Smooth
+    part.Parent = Blocks
+
+    return part
+end
+
+-- GENERATE TERRAIN
+for x = -RADIUS, RADIUS do
+    for z = -RADIUS, RADIUS do
+        local px = x * BLOCK
+        local pz = z * BLOCK
+
+        createBlock("Grass", Vector3.new(px, 2, pz))
+        createBlock("Dirt", Vector3.new(px, -2, pz))
+        createBlock("Dirt", Vector3.new(px, -6, pz))
+        createBlock("Stone", Vector3.new(px, -10, pz))
+    end
+end
+
+-- GENERATE TREES
+local function createTree(x, z)
+    local px = x * BLOCK
+    local pz = z * BLOCK
+
+    for y = 6, 14, 4 do
+        createBlock("Wood", Vector3.new(px, y, pz))
+    end
+
+    for dx = -1, 1 do
+        for dz = -1, 1 do
+            for dy = 0, 1 do
+                createBlock(
+                    "Leaves",
+                    Vector3.new(
+                        px + dx * BLOCK,
+                        14 + dy * BLOCK,
+                        pz + dz * BLOCK
+                    )
+                )
+            end
+        end
+    end
+end
+
+for x = -10, 10, 5 do
+    for z = -10, 10, 5 do
+        if x ~= 0 or z ~= 0 then
+            createTree(x, z)
+        end
+    end
+end
+
+-- SPAWN
+local spawn = Instance.new("SpawnLocation")
+spawn.Name = "MinecraftSpawn"
+spawn.Size = Vector3.new(8, 1, 8)
+spawn.Position = Vector3.new(0, 4.5, 0)
+spawn.Anchored = true
+spawn.Neutral = true
+spawn.Parent = World
+
+-- LIGHTING
+Lighting.ClockTime = 12
+Lighting.Brightness = 2
+Lighting.GlobalShadows = true
+
+task.spawn(function()
+    while true do
+        task.wait(2)
+        Lighting.ClockTime = (Lighting.ClockTime + 0.05) % 24
+    end
+end)
+
+-- DEFAULT INVENTORY
+local function newInventory()
+    return {
+        Grass = 0,
+        Dirt = 0,
+        Stone = 0,
+        Wood = 0,
+        Leaves = 0,
+        Apple = 3
+    }
+end
+
+local function sendUpdate(player)
+    if not inventories[player] then return end
+
+    local character = player.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+
+    Remote:FireClient(player, "Update", {
+        Inventory = inventories[player],
+        Hunger = hunger[player],
+        Health = humanoid and humanoid.Health or 100,
+        MaxHealth = humanoid and humanoid.MaxHealth or 100,
+        Selected = selected[player]
+    })
+end
+
+-- SAVE DATA
+local function savePlayer(player)
+    local inv = inventories[player]
+    if not inv then return end
+
+    local data = {
+        Inventory = inv,
+        Hunger = hunger[player]
+    }
+
+    local success, err = pcall(function()
+        Store:SetAsync("Player_" .. player.UserId, data)
+    end)
+
+    if not success then
+        warn("Minecraft save failed:", err)
+    end
+end
+
+-- LOAD DATA
+local function loadPlayer(player)
+    local inv = newInventory()
+    local food = 100
+
+    local success, data = pcall(function()
+        return Store:GetAsync("Player_" .. player.UserId)
+    end)
+
+    if success and type(data) == "table" then
+        if type(data.Inventory) == "table" then
+            for name in pairs(inv) do
+                local value = data.Inventory[name]
+                if type(value) == "number" then
+                    inv[name] = math.clamp(
+                        math.floor(value), 0, 9999
+                    )
+                end
+            end
+        end
+
+        if type(data.Hunger) == "number" then
+            food = math.clamp(data.Hunger, 0, 100)
+        end
+    elseif not success then
+        warn("Minecraft load failed:", data)
+    end
+
+    inventories[player] = inv
+    hunger[player] = food
+    selected[player] = "Grass"
+end
+
+-- PLAYER JOIN
+Players.PlayerAdded:Connect(function(player)
+    loadPlayer(player)
+
+    local leaderstats = Instance.new("Folder")
+    leaderstats.Name = "leaderstats"
+    leaderstats.Parent = player
+
+    local foodStat = Instance.new("IntValue")
+    foodStat.Name = "Hunger"
+    foodStat.Value = hunger[player]
+    foodStat.Parent = leaderstats
+
+    player.CharacterAdded:Connect(function(character)
+        local humanoid = character:WaitForChild("Humanoid")
+        character:PivotTo(CFrame.new(0, 8, 0))
+
+        humanoid.HealthChanged:Connect(function()
+            sendUpdate(player)
+        end)
+
+        task.wait(0.5)
+        sendUpdate(player)
+    end)
+
+    task.spawn(function()
+        while player.Parent do
+            task.wait(20)
+
+            if not player.Parent then break end
+
+            hunger[player] = math.max(0, hunger[player] - 2)
+
+            foodStat.Value = hunger[player]
+
+            local character = player.Character
+            local humanoid = character and
+                character:FindFirstChildOfClass("Humanoid")
+
+            if humanoid and humanoid.Health > 0 then
+                if hunger[player] <= 0 then
+                    humanoid:TakeDamage(2)
+                end
+            end
+
+            sendUpdate(player)
+        end
+    end)
+
+    task.delay(1, function()
+        if player.Parent then
+            sendUpdate(player)
+        end
+    end)
+end)
+
+-- PLAYER LEAVE
+Players.PlayerRemoving:Connect(function(player)
+    savePlayer(player)
+
+    inventories[player] = nil
+    hunger[player] = nil
+    selected[player] = nil
+    cooldowns[player] = nil
+end)
+
+game:BindToClose(function()
+    for _, player in ipairs(Players:GetPlayers()) do
+        savePlayer(player)
+    end
+end)
+
+-- REMOTE ACTIONS
+Remote.OnServerEvent:Connect(function(player, action, target, normal)
+    local inv = inventories[player]
+    if not inv then return end
+
+    -- REQUEST INVENTORY
+    if action == "GetData" then
+        sendUpdate(player)
+        return
+    end
+
+    -- SELECT BLOCK
+    if action == "SelectBlock" then
+        if type(target) == "string" and BlockData[target] then
+            selected[player] = target
+            sendUpdate(player)
+        end
+        return
+    end
+
+    -- ACTION COOLDOWN
+    local now = os.clock()
+
+    if cooldowns[player] and now - cooldowns[player] < 0.15 then
+        return
+    end
+
+    cooldowns[player] = now
+
+    local character = player.Character
+    local root = character and
+        character:FindFirstChild("HumanoidRootPart")
+
+    if not root then return end
+
+    -- MINE BLOCK
+    if action == "Mine" then
+        if typeof(target) ~= "Instance" then return end
+        if not target:IsA("BasePart") then return end
+        if not target:IsDescendantOf(Blocks) then return end
+
+        if (root.Position - target.Position).Magnitude > MAX_DISTANCE then
+            return
+        end
+
+        local name = target.Name
+        if not BlockData[name] then return end
+
+        target:Destroy()
+
+        inv[name] = math.min(9999, inv[name] + 1)
+
+        -- Small chance to collect an apple
+        if name == "Leaves" and math.random(1, 8) == 1 then
+            inv.Apple = math.min(9999, inv.Apple + 1)
+        end
+
+        sendUpdate(player)
+
+    -- PLACE BLOCK
+    elseif action == "Place" then
+        if typeof(target) ~= "Instance" then return end
+        if not target:IsA("BasePart") then return end
+        if not target:IsDescendantOf(Blocks) then return end
+
+        if typeof(normal) ~= "Vector3" then return end
+
+        if (root.Position - target.Position).Magnitude > MAX_DISTANCE then
+            return
+        end
+
+        local validNormal = false
+
+        local directions = {
+            Vector3.new(1,0,0),
+            Vector3.new(-1,0,0),
+            Vector3.new(0,1,0),
+            Vector3.new(0,-1,0),
+            Vector3.new(0,0,1),
+            Vector3.new(0,0,-1)
+        }
+
+        for _, direction in ipairs(directions) do
+            if (normal - direction).Magnitude < 0.01 then
+                validNormal = true
+                break
+            end
+        end
+
+        if not validNormal then return end
+
+        local name = selected[player]
+        if not BlockData[name] then return end
+        if inv[name] <= 0 then return end
+
+        local position = target.Position + normal * BLOCK
+
+        position = Vector3.new(
+            math.floor(position.X / BLOCK + 0.5) * BLOCK,
+            math.floor((position.Y - 2) / BLOCK + 0.5) * BLOCK + 2,
+            math.floor(position.Z / BLOCK + 0.5) * BLOCK
+        )
+
+        if math.abs(position.X) > 100
+            or math.abs(position.Z) > 100
+            or position.Y < -30
+            or position.Y > 100 then
+            return
+        end
+
+        -- Prevent overlapping blocks
+        for _, part in ipairs(Blocks:GetChildren()) do
+            if part:IsA("BasePart")
+                and (part.Position - position).Magnitude < 0.5 then
+                return
+            end
+        end
+
+        -- Prevent placing inside character
+        local playerBox = root.Position
+        if (playerBox - position).Magnitude < 4 then
+            return
+        end
+
+        createBlock(name, position)
+        inv[name] = inv[name] - 1
+
+        sendUpdate(player)
+
+    -- EAT APPLE
+    elseif action == "Eat" then
+        if inv.Apple <= 0 then return end
+
+        if hunger[player] >= 100 then return end
+
+        inv.Apple = inv.Apple - 1
+        hunger[player] = math.min(100, hunger[player] + 35)
+
+        local foodStat = player:FindFirstChild("leaderstats")
+            and player.leaderstats:FindFirstChild("Hunger")
+
+        if foodStat then
+            foodStat.Value = hunger[player]
+        end
+
+        sendUpdate(player)
+    end
+end)
+
+print("Minecraft Survival Server loaded!")
